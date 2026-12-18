@@ -103,6 +103,84 @@ export const ABILITY_REGISTRY = Object.create(null);
  * @param {string} id
  * @param {Object} [o]
  */
+
+/* ---------------------------------------------------------------------------
+   Frame advantage, by role.
+
+   A fighting game's offence/defence loop lives in one number: how many frames
+   the attacker gets back when a move is BLOCKED. Positive and the attacker
+   keeps their turn, so pressure is a real option and the defender has to
+   respect it. Negative and the defender gets their turn back, so the move is
+   a risk and the attacker has to earn it.
+
+   Every ability in this game shipped with the same `blockStun` (0.16s) and the
+   same `cancelWindow` (0.26s) — schema defaults that nothing ever overrode.
+   Because advantage then falls out of recovery alone, NOTHING was ever plus on
+   block: blocking carried no risk and offence earned no turn. These tables
+   make advantage a designed property of a move's role instead.
+
+   `blockStun` is derived as `recovery + advantage`, so a slow move does not
+   become safe simply by hitting hard, and a fast one does not become plus by
+   accident. An ability that sets its own `blockStun` or `cancelWindow`
+   explicitly always wins — these are the defaults, not a straitjacket.
+   --------------------------------------------------------------------------- */
+
+/** Target frame advantage on block, in frames at 60fps. */
+const BLOCK_ADVANTAGE = {
+  basic: +1,        // jabs keep the turn — this is what makes pressure exist
+  aerial: +2,       // a good jump-in should be rewarded
+  dash: -2,         // an approach tool, barely negative
+  counter: -4,
+  launcher: -6,     // a combo starter has to be a risk
+  ranged_jutsu: -8, // fired from range, so rarely punished in practice
+  heavy: -9,        // damage is paid for in safety
+  melee_jutsu: -10,
+  buff: -10,
+  summon: -12,
+  debuff: -12,
+  area_jutsu: -14,
+  healing: -14,
+  throw: -14,
+  ultimate: -30,    // whiff or block it and the round turns
+};
+
+/** How long after the active frames a chain is allowed, in seconds. */
+const CANCEL_WINDOW = {
+  basic: 0.30,      // chains are the point of a normal
+  aerial: 0.26,
+  launcher: 0.22,
+  dash: 0.18,
+  counter: 0.18,
+  heavy: 0.14,      // a heavy commits
+  throw: 0.12,
+  melee_jutsu: 0.10,
+  ranged_jutsu: 0.10,
+  area_jutsu: 0.10,
+  summon: 0.10,
+  buff: 0.10,
+  healing: 0.10,
+  debuff: 0.10,
+  ultimate: 0,      // you do not cancel out of an ultimate
+};
+
+/** Category ids use hyphens; the tables above use underscores. */
+const roleKey = (category) => String(category).replace(/-/g, '_');
+
+/** Block-stun that yields the role's intended advantage against this recovery. */
+export function derivedBlockStun(category, recovery) {
+  const adv = BLOCK_ADVANTAGE[roleKey(category)];
+  if (adv === undefined) return null;
+  // Four frames is the floor: below that a block reads as a whiff and the
+  // pushback never lands.
+  return Math.max(0.0667, recovery + adv / 60);
+}
+
+/** The cancel window this role should get. */
+export function derivedCancelWindow(category) {
+  const w = CANCEL_WINDOW[roleKey(category)];
+  return w === undefined ? null : w;
+}
+
 export function mk(id, o = {}) {
   if (ABILITY_REGISTRY[id]) {
     throw new Error(`Duplicate ability id: ${id}`);
@@ -112,6 +190,19 @@ export function mk(id, o = {}) {
   if (!ABILITY_CATEGORIES.includes(a.category)) {
     throw new Error(`Ability ${id} has unknown category "${a.category}"`);
   }
+
+  // Frame advantage and cancel windows come from the move's role unless it
+  // states its own. An explicit value in `o` always wins.
+  if (o.blockStun === undefined) {
+    const bs = derivedBlockStun(a.category, a.recovery);
+    if (bs !== null) a.blockStun = Number(bs.toFixed(4));
+  }
+  if (o.cancelWindow === undefined) {
+    const cw = derivedCancelWindow(a.category);
+    if (cw !== null) a.cancelWindow = cw;
+  }
+  /** Frame advantage on block, in frames at 60fps. Reported, not guessed. */
+  a.blockAdvantage = Math.round((a.blockStun - a.recovery) * 60);
   // total animation length, handy for the AI and for frame data display
   a.totalTime = a.startup + a.activeFrames * a.hits +
     a.hitInterval * Math.max(0, a.hits - 1) + a.recovery;

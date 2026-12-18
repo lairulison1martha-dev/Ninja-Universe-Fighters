@@ -3,8 +3,8 @@
  * that "complete" fighters must not be using prototype template moves.
  */
 
-import { suite, test, assert, assertAtLeast, assertEmpty } from './helpers.js';
-import { ABILITIES } from '../js/data/abilities.js';
+import { suite, test, assert, assertAtLeast, assertEmpty, assertEqual as assertEqualish } from './helpers.js';
+import { ABILITIES, mk } from '../js/data/abilities.js';
 import { FIGHTERS, FIGHTER_ORDER } from '../js/data/fighters.js';
 import { ABILITY_CATEGORIES, PLAYABLE_STATUS } from '../js/constants.js';
 
@@ -16,8 +16,86 @@ const REQUIRED = [
   'effectId', 'soundId', 'animationId', 'statusEffects', 'requirements',
 ];
 
+/** Frame advantage on block, in frames at 60fps. */
+const adv = (a) => a.blockAdvantage;
+
+/** Every ability of a category. */
+const inCategory = (cat) => Object.values(ABILITIES).filter((a) => a.category === cat);
+
 export function run() {
   suite('ability-validation');
+
+  /* --------------------------------------------- frame advantage on block --- */
+
+  test('frame advantage on block is designed, not uniform', () => {
+    // Every ability once shipped with the same blockStun, which meant nothing
+    // in the game was ever plus on block: blocking carried no risk and offence
+    // earned no turn. Advantage must now differ by role.
+    const all = Object.values(ABILITIES);
+    const spread = new Set(all.map(adv));
+    assertAtLeast(spread.size, 6, `only ${spread.size} distinct advantage values`);
+    const windows = new Set(all.map((a) => a.cancelWindow));
+    assertAtLeast(windows.size, 5, `only ${windows.size} distinct cancel windows`);
+  });
+
+  test('normals keep the turn on block so pressure is possible', () => {
+    for (const cat of ['basic', 'aerial']) {
+      const list = inCategory(cat);
+      assertAtLeast(list.length, 1, `${cat} exists`);
+      for (const a of list) {
+        assert(adv(a) >= 0, `${a.id} (${cat}) is ${adv(a)}f on block — normals should not be minus`);
+      }
+    }
+  });
+
+  test('committal moves are punishable on block', () => {
+    for (const [cat, worseThan] of [['heavy', -5], ['launcher', -4], ['ultimate', -20]]) {
+      for (const a of inCategory(cat)) {
+        assert(adv(a) <= worseThan,
+          `${a.id} (${cat}) is only ${adv(a)}f on block — it should be a real risk`);
+      }
+    }
+  });
+
+  test('risk rises with reward across the move roles', () => {
+    const mean = (cat) => {
+      const l = inCategory(cat);
+      return l.reduce((s, a) => s + adv(a), 0) / l.length;
+    };
+    const basic = mean('basic');
+    const heavy = mean('heavy');
+    const ult = mean('ultimate');
+    assert(basic > heavy, `basics (${basic}f) must be safer than heavies (${heavy}f)`);
+    assert(heavy > ult, `heavies (${heavy}f) must be safer than ultimates (${ult}f)`);
+    assert(ult <= -20, `an ultimate should be a full punish on block, got ${ult}f`);
+  });
+
+  test('block-stun never falls below the four-frame floor', () => {
+    // Below that the block reads as a whiff and the pushback never lands.
+    const bad = Object.values(ABILITIES).filter((a) => a.blockStun < 0.0666);
+    assertEmpty(bad.map((a) => `${a.id}: ${a.blockStun}`), 'block-stun under the floor');
+  });
+
+  test('cancel windows follow the role, and an ultimate cannot be cancelled', () => {
+    for (const a of inCategory('ultimate')) {
+      assert(a.cancelWindow === 0, `${a.id} can be cancelled out of`);
+    }
+    const basic = inCategory('basic')[0];
+    const heavy = inCategory('heavy')[0];
+    assert(basic.cancelWindow > heavy.cancelWindow,
+      `a normal (${basic.cancelWindow}) should chain more freely than a heavy (${heavy.cancelWindow})`);
+  });
+
+  test('an ability can still state its own frame data', () => {
+    // The role tables are defaults, not a straitjacket.
+    const probe = mk('frame_data_probe_test', {
+      category: 'heavy', recovery: 0.30, blockStun: 0.44, cancelWindow: 0.99,
+    });
+    assert(Math.abs(probe.blockStun - 0.44) < 1e-9, 'explicit block-stun wins');
+    assert(Math.abs(probe.cancelWindow - 0.99) < 1e-9, 'explicit cancel window wins');
+    assertEqualish(probe.blockAdvantage, Math.round((0.44 - 0.30) * 60), 'advantage follows it');
+  });
+
 
   test('abilities exist in meaningful numbers', () => {
     assertAtLeast(Object.keys(ABILITIES).length, 300, 'Too few abilities');
